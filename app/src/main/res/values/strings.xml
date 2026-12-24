@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SmartTrilingualTTS</string>
+    <string name="subtitle">One offline voice for Bengali, English and Arabic</string>
+    <string name="test_text">আপনার OTP হলো 4590 এবং جزاك الله خيرا</string>
+</resources>
