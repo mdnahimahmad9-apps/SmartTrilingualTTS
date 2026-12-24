@@ -1,0 +1,44 @@
+name: Bootstrap wrapper jar
+
+# One-time helper: the Gradle wrapper jar is the official Gradle 8.9 file.
+# This workflow adds it when it is missing, then the normal build workflow
+# can run ./gradlew.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Add gradle-wrapper.jar if missing
+        run: |
+          set -euo pipefail
+          JAR=gradle/wrapper/gradle-wrapper.jar
+          if [ -f "$JAR" ]; then
+            echo "$JAR already present"
+            exit 0
+          fi
+          EXPECTED=498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17
+          curl -fsSL -o "$JAR" https://raw.githubusercontent.com/gradle/gradle/v8.9.0/gradle/wrapper/gradle-wrapper.jar
+          ACTUAL=$(sha256sum "$JAR" | cut -d' ' -f1)
+          echo "sha256: $ACTUAL"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "sha256 mismatch, removing file"
+            rm -f "$JAR"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$JAR"
+          git commit -m "Add official Gradle 8.9 gradle-wrapper.jar"
+          git push
