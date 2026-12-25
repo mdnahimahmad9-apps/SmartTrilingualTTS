@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
 
 /**
  * Launcher screen and TTS engine settings screen.
- * - Shows model / espeak-ng-data status
+ * - Shows model / espeak-ng-data / CATT diacritization status
  * - Imports custom .onnx + tokens.txt through the Storage Access Framework
  * - Downloads starter models from BuildConfig.STARTER_MODELS_URL
  * - Tests mixed-script speech through the Android TextToSpeech client
@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private lateinit var statusBn: TextView
     private lateinit var statusAr: TextView
     private lateinit var statusEspeak: TextView
+    private lateinit var statusCatt: TextView
     private lateinit var messageView: TextView
     private lateinit var testInput: EditText
     private lateinit var importButton: Button
@@ -50,6 +51,7 @@ class MainActivity : Activity() {
         statusBn = findViewById(R.id.tv_status_bn)
         statusAr = findViewById(R.id.tv_status_ar)
         statusEspeak = findViewById(R.id.tv_status_espeak)
+        statusCatt = findViewById(R.id.tv_status_catt)
         messageView = findViewById(R.id.tv_message)
         testInput = findViewById(R.id.et_test)
         importButton = findViewById(R.id.btn_import)
@@ -59,6 +61,11 @@ class MainActivity : Activity() {
         importButton.setOnClickListener { chooseImportLanguage() }
         downloadButton.setOnClickListener { downloadStarterModels() }
         speakButton.setOnClickListener { speakTestText() }
+        findViewById<Button>(R.id.btn_speak_mixed).setOnClickListener {
+            testInput.setText(R.string.test_text_mixed)
+            testInput.setSelection(testInput.text?.length ?: 0)
+            speakTestText()
+        }
         findViewById<Button>(R.id.btn_stop).setOnClickListener {
             tts?.stop()
             messageView.text = "Stopped."
@@ -98,6 +105,12 @@ class MainActivity : Activity() {
                 } else {
                     "espeak-ng-data: MISSING\n  Install starter models or import custom models."
                 }
+                statusCatt.text = if (status.cattPresent) {
+                    val loadState = if (status.cattLoaded) "loaded in memory" else "not loaded yet"
+                    "Arabic Tashkeel (CATT): INSTALLED\n  encoder.onnx + decoder.onnx ($loadState)\n  ${status.cattPath}"
+                } else {
+                    "Arabic Tashkeel (CATT): MISSING\n  Install starter models or import encoder.onnx + decoder.onnx."
+                }
             }
         }
     }
@@ -117,11 +130,13 @@ class MainActivity : Activity() {
 
     private fun chooseImportLanguage() {
         val langs = TtsEngineManager.LANGUAGES
-        val labels = langs.map { TtsEngineManager.displayName(it) }.toTypedArray()
+        val targets = langs + TARGET_CATT
+        val labels = langs.map { TtsEngineManager.displayName(it) } +
+            "Arabic Tashkeel (CATT: encoder.onnx + decoder.onnx)"
         AlertDialog.Builder(this)
             .setTitle("Import custom models for…")
-            .setItems(labels) { _, which ->
-                pendingImportLang = langs[which]
+            .setItems(labels.toTypedArray()) { _, which ->
+                pendingImportLang = targets[which]
                 launchModelPicker()
             }
             .setNegativeButton("Cancel", null)
@@ -157,11 +172,16 @@ class MainActivity : Activity() {
         }
         if (uris.isEmpty()) return
 
+        val targetLabel = if (lang == TARGET_CATT) "Arabic Tashkeel (CATT)" else TtsEngineManager.displayName(lang)
         setImportBusy(true)
-        messageView.text = "Importing ${TtsEngineManager.displayName(lang)} files…"
+        messageView.text = "Importing $targetLabel files…"
         worker.execute {
             val result = try {
-                ModelRepository.importFromUris(applicationContext, lang, uris)
+                if (lang == TARGET_CATT) {
+                    ModelRepository.importCattFromUris(applicationContext, uris)
+                } else {
+                    ModelRepository.importFromUris(applicationContext, lang, uris)
+                }
             } catch (t: Throwable) {
                 ModelRepository.ImportResult(false, "Import failed: ${t.message ?: t.javaClass.simpleName}")
             }
@@ -283,5 +303,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_IMPORT = 1001
+        private const val TARGET_CATT = "catt"
     }
 }

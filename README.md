@@ -15,15 +15,24 @@ Built with Kotlin, Gradle (Kotlin DSL) and
 2. `TtsEngineManager` is a thread-safe singleton. It loads one `OfflineTts` instance per language
    (`OfflineTtsVitsModelConfig` with `model`, `tokens.txt` and `dataDir = espeak-ng-data`) and keeps
    all of them in memory. `SmartTtsService.onCreate()` warms them up in the background.
-3. `TextRouter` splits text into contiguous script runs in one pass (microseconds):
+3. **Arabic 2-mode Tashkeel (optional, offline):** before Arabic text goes to the Arabic TTS model,
+   `TtsEngineManager.diacritizeArabic()` checks it for harakat (`U+064B–U+0652`, `U+0670`).
+   Text that already has harakat is left untouched. Plain Arabic text gets accurate harakat from
+   the CATT encoder-only model (`catt/encoder.onnx` + `catt/decoder.onnx`, from
+   `abjadai/catt` v2) through `sherpa-onnx` `OfflineDiacritization`. The diacritizer is loaded
+   once with the TTS models; when `catt/` is missing, plain Arabic is sent directly to TTS.
+   (sherpa-onnx v1.13.8 ships the JNI methods for `OfflineDiacritization` but its JitPack AAR
+   omits the Java classes, so `app/src/main/java/com/k2fsa/sherpa/onnx/OfflineDiacritization.kt`
+   provides the matching Kotlin bridge.)
+4. `TextRouter` splits text into contiguous script runs in one pass (microseconds):
    - Bengali `U+0980–U+09FF` → `bn`
    - Arabic `U+0600–U+06FF`, `U+0750–U+077F`, `U+08A0–U+08FF` (plus presentation forms) → `ar`
    - Latin letters and digits `A–Z a–z 0–9` → `en`
    - Spaces and neutral punctuation stay with the preceding run. Emojis and unsupported symbols are removed.
-4. `AudioStitcher` resamples each run to 22050 Hz, trims leading/trailing near-silence
+5. `AudioStitcher` resamples each run to 22050 Hz, trims leading/trailing near-silence
    (`abs(x) < 0.004`), applies a 5 ms fade-in/fade-out, adds a 24 ms pause between runs and converts
    to 16-bit little-endian PCM.
-5. Samples are streamed with `callback.start(22050, ENCODING_PCM_16BIT, 1)`,
+6. Samples are streamed with `callback.start(22050, ENCODING_PCM_16BIT, 1)`,
    `callback.audioAvailable(...)` and `callback.done()`. `onStop()` cancels through an `AtomicBoolean`.
 
 ## Project layout
@@ -31,11 +40,14 @@ Built with Kotlin, Gradle (Kotlin DSL) and
 ```
 app/src/main/java/com/smarttrilingual/tts/
   SmartTtsService.kt     TextToSpeechService (one unified voice, streaming, cancellation)
-  TtsEngineManager.kt    thread-safe cache of OfflineTts engines (en, bn, ar) + status
+  TtsEngineManager.kt    thread-safe cache of OfflineTts engines (en, bn, ar), CATT diacritizer + status
+  ArabicDiacritizer.kt   tashkeel detection + chunking for the 2-mode Arabic flow
   TextRouter.kt          normalization + Unicode script router
   AudioStitcher.kt       resample, trim, fade, gap, float -> 16-bit PCM
   ModelRepository.kt     SAF import + starter-models.zip download/unpack
   MainActivity.kt        status, import picker, download, test speech, TTS settings shortcut
+app/src/main/java/com/k2fsa/sherpa/onnx/
+  OfflineDiacritization.kt  Kotlin bridge for the v1.13.8 CATT JNI methods
 app/src/main/res/xml/tts_engine.xml
 scripts/piper_to_sherpa.py         Piper .onnx -> Sherpa-ONNX (tokens.txt + ONNX metadata)
 scripts/prepare_starter_models.sh  builds starter-models.zip
@@ -62,8 +74,10 @@ Everything lives under the app's `filesDir`:
 ```
 filesDir/
   espeak-ng-data/        shared espeak-ng phonemizer data (dataDir)
+  catt/                  encoder.onnx + decoder.onnx (CATT Arabic diacritization)
   models/
     espeak-ng-data/      optional alternate location
+    catt/                optional alternate location
     en/  *.onnx + tokens.txt
     bn/  *.onnx + tokens.txt
     ar/  *.onnx + tokens.txt
@@ -76,10 +90,12 @@ MISSING in the app and the models are not loaded.
 ### Starter models
 
 `scripts/prepare_starter_models.sh` builds `starter-models.zip` with `espeak-ng-data/`, `en/`,
-`bn/` and `ar/`:
+`bn/`, `ar/` and `catt/`:
 
 - `espeak-ng-data.tar.bz2`, `vits-piper-en_US-lessac-medium.tar.bz2` and
   `vits-piper-ar_JO-kareem-medium.tar.bz2` from `k2-fsa/sherpa-onnx` release `tts-models`.
+- `eo_model_onnx.zip` from `abjadai/catt` release `v2`; `encoder.onnx` and `decoder.onnx`
+  are extracted into `catt/`.
 - `bn_BD-google-medium.onnx` + `.onnx.json` from `rhasspy/piper-voices`, converted by
   `scripts/piper_to_sherpa.py`. It writes `tokens.txt`, injects the Sherpa-ONNX metadata
   (`model_type=vits`, `comment=piper`, `language`, `voice`, `version=1`, `has_espeak=1`,
@@ -101,6 +117,8 @@ or build with your own URL:
 **Import Custom Models (EN / BN / AR)** chooses a language, opens the Storage Access Framework
 picker, and copies the selected `.onnx`, `tokens.txt` (and optional `.json` / `lexicon.txt`) into
 `filesDir/models/<lang>/`. The old model for that language is replaced and all engines reload.
+The same dialog has an **Arabic Tashkeel (CATT)** entry that imports `encoder.onnx` and
+`decoder.onnx` into `filesDir/catt/`.
 
 ## Using the engine
 
@@ -108,6 +126,8 @@ picker, and copies the selected `.onnx`, `tokens.txt` (and optional `.json` / `l
 2. Open **SmartTrilingualTTS** → **Open Android TTS Settings** → choose **SmartTrilingualTTS** as
    the preferred engine.
 3. Use **Test speech** in the app, or any app that uses Android's `TextToSpeech` API.
+   The second button plays the mixed 3-language sample
+   (`আপনার মেসেজ এসেছে السلام عليكم ورحمة الله status confirmed`) with unvocalized Arabic.
 
 The engine reports `LANG_AVAILABLE` for `eng`/`en`, `ben`/`bn` and `ara`/`ar`, and exposes a single
 voice (`smart-trilingual-unified`).
