@@ -2,6 +2,9 @@ package com.smarttrilingual.tts
 
 import android.content.Context
 import android.util.Log
+import com.k2fsa.sherpa.onnx.OfflineDiacritization
+import com.k2fsa.sherpa.onnx.OfflineDiacritizationConfig
+import com.k2fsa.sherpa.onnx.OfflineDiacritizationModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
@@ -19,8 +22,10 @@ import java.util.concurrent.ConcurrentHashMap
  *
  *   filesDir/
  *     espeak-ng-data/        <- shared espeak-ng phonemizer data (dataDir)
+ *     catt/                  <- CATT Arabic diacritization (encoder.onnx + decoder.onnx)
  *     models/
  *       espeak-ng-data/      <- optional alternate location
+ *       catt/                <- optional alternate location
  *       en/  *.onnx + tokens.txt
  *       bn/  *.onnx + tokens.txt
  *       ar/  *.onnx + tokens.txt
@@ -38,6 +43,7 @@ object TtsEngineManager {
 
     private const val ESPEAK_DIR_NAME = "espeak-ng-data"
     private const val MODELS_DIR_NAME = "models"
+    const val CATT_DIR_NAME = "catt"
 
     private lateinit var appContext: Context
 
@@ -46,6 +52,11 @@ object TtsEngineManager {
 
     private val engines = ConcurrentHashMap<String, OfflineTts>()
     private val loadLock = Any()
+
+    @Volatile
+    private var diacritizer: OfflineDiacritization? = null
+    private var diacritizerUnavailable = false
+    private val diacritizeLock = Any()
 
     data class LangStatus(
         val lang: String,
@@ -59,6 +70,9 @@ object TtsEngineManager {
     data class EngineStatus(
         val espeakPresent: Boolean,
         val espeakPath: String?,
+        val cattPresent: Boolean,
+        val cattPath: String?,
+        val cattLoaded: Boolean,
         val languages: List<LangStatus>,
     )
 
@@ -93,6 +107,25 @@ object TtsEngineManager {
         return primary
     }
 
+    /** Primary location is filesDir/catt; models/catt is the fallback. */
+    fun cattDir(context: Context): File {
+        val primary = File(context.filesDir, CATT_DIR_NAME)
+        if (primary.isDirectory) return primary
+        val alternate = File(modelsDir(context), CATT_DIR_NAME)
+        if (alternate.isDirectory) return alternate
+        return primary
+    }
+
+    /** Finds the CATT encoder/decoder ONNX file inside [dir]. */
+    fun findCattFile(dir: File, kind: String): File? {
+        if (!dir.isDirectory) return null
+        val exact = File(dir, "$kind.onnx")
+        if (exact.isFile) return exact
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".onnx", ignoreCase = true) }
+            ?: return null
+        return files.sortedBy { it.name }.firstOrNull { it.name.contains(kind, ignoreCase = true) }
+    }
+
     /** Returns the first *.onnx file in [dir], or null. */
     fun findOnnx(dir: File): File? {
         if (!dir.isDirectory) return null
@@ -116,12 +149,17 @@ object TtsEngineManager {
     }
 
     /**
-     * Loads every installed language in the background so all three models are
-     * resident before the first synthesis request arrives.
+     * Loads every installed language and the CATT diacritizer in the background
+     * so all models are resident before the first synthesis request arrives.
      */
     fun warmUp(context: Context) {
         init(context)
         Thread({
+            try {
+                getDiacritizer(context)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Warm-up failed for CATT diacritizer", t)
+            }
             for (lang in LANGUAGES) {
                 if (engines.containsKey(lang)) continue
                 try {
@@ -133,13 +171,78 @@ object TtsEngineManager {
         }, "tts-warmup").start()
     }
 
-    /** Drops all loaded engines. The next [getEngine] call reloads from disk. */
+    /** Drops all loaded engines and the diacritizer. The next call reloads from disk. */
     fun reload() {
         synchronized(loadLock) {
             for (engine in engines.values) {
                 runCatching { engine.release() }
             }
             engines.clear()
+            runCatching { diacritizer?.release() }
+            diacritizer = null
+            diacritizerUnavailable = false
+        }
+    }
+
+    /**
+     * Loads the CATT diacritizer once and caches it. Returns null when the
+     * encoder/decoder files are missing or cannot be loaded, so callers fall
+     * back to direct Arabic TTS.
+     */
+    fun getDiacritizer(context: Context): OfflineDiacritization? {
+        init(context)
+        diacritizer?.let { return it }
+        synchronized(loadLock) {
+            diacritizer?.let { return it }
+            if (diacritizerUnavailable) return null
+            val loaded = loadDiacritizer(context)
+            if (loaded != null) {
+                diacritizer = loaded
+            } else {
+                diacritizerUnavailable = true
+            }
+            return loaded
+        }
+    }
+
+    /**
+     * 2-mode Arabic Tashkeel:
+     *  - text with harakat is returned exactly as given;
+     *  - plain Arabic text gets offline CATT harakat inserted before TTS;
+     *  - if the CATT model is missing, the plain text is returned unchanged.
+     */
+    fun diacritizeArabic(context: Context, text: String): String {
+        if (text.isBlank()) return text
+        if (ArabicDiacritizer.hasDiacritics(text)) {
+            Log.d(TAG, "Arabic text already has tashkeel; leaving it untouched")
+            return text
+        }
+        if (!ArabicDiacritizer.hasArabicLetters(text)) return text
+        val engine = getDiacritizer(context) ?: run {
+            Log.w(TAG, "CATT diacritizer not available; using plain Arabic text")
+            return text
+        }
+        synchronized(diacritizeLock) {
+            val chunks = ArabicDiacritizer.splitIntoChunks(text)
+            if (chunks.isEmpty()) return text
+            val out = StringBuilder()
+            for (chunk in chunks) {
+                val marked = try {
+                    engine.addDiacritics(chunk)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "CATT diacritization failed for a chunk", t)
+                    chunk
+                }
+                if (marked.isBlank()) {
+                    if (out.isNotEmpty()) out.append(' ')
+                    out.append(chunk)
+                } else {
+                    if (out.isNotEmpty()) out.append(' ')
+                    out.append(marked.trim())
+                }
+            }
+            val result = out.toString().trim()
+            return result.ifEmpty { text }
         }
     }
 
@@ -148,6 +251,10 @@ object TtsEngineManager {
     fun status(context: Context): EngineStatus {
         val espeakDir = espeakDataDir(context)
         val espeakPresent = espeakDir.isDirectory && (espeakDir.list()?.isNotEmpty() == true)
+        val catt = cattDir(context)
+        val cattEncoder = findCattFile(catt, "encoder")
+        val cattDecoder = findCattFile(catt, "decoder")
+        val cattPresent = cattEncoder != null && cattDecoder != null
         val languages = LANGUAGES.map { lang ->
             val dir = langDir(context, lang)
             val onnx = findOnnx(dir)
@@ -164,8 +271,42 @@ object TtsEngineManager {
         return EngineStatus(
             espeakPresent = espeakPresent,
             espeakPath = if (espeakPresent) espeakDir.absolutePath else null,
+            cattPresent = cattPresent,
+            cattPath = if (cattPresent) catt.absolutePath else null,
+            cattLoaded = diacritizer != null,
             languages = languages,
         )
+    }
+
+    private fun loadDiacritizer(context: Context): OfflineDiacritization? {
+        val dir = cattDir(context)
+        val encoder = findCattFile(dir, "encoder")
+        val decoder = findCattFile(dir, "decoder")
+        if (encoder == null || decoder == null) {
+            Log.w(TAG, "CATT diacritization model is not installed (${dir.absolutePath})")
+            return null
+        }
+        val config = OfflineDiacritizationConfig(
+            model = OfflineDiacritizationModelConfig(
+                cattEncoder = encoder.absolutePath,
+                cattDecoder = decoder.absolutePath,
+                numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
+                debug = false,
+                provider = "cpu",
+            )
+        )
+        return try {
+            val started = System.currentTimeMillis()
+            val engine = OfflineDiacritization(config = config)
+            Log.i(
+                TAG,
+                "Loaded CATT diacritizer (${encoder.name} + ${decoder.name}) in ${System.currentTimeMillis() - started} ms"
+            )
+            engine
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to load CATT diacritizer from ${dir.absolutePath}", t)
+            null
+        }
     }
 
     private fun loadEngine(context: Context, lang: String): OfflineTts? {
