@@ -51,7 +51,7 @@ app/src/main/java/com/k2fsa/sherpa/onnx/
 app/src/main/res/xml/tts_engine.xml
 scripts/piper_to_sherpa.py         Piper .onnx -> Sherpa-ONNX (tokens.txt + ONNX metadata)
 scripts/prepare_starter_models.sh  builds starter-models.zip
-.github/workflows/build.yml        builds app-debug.apk and starter-models.zip on every push
+.github/workflows/build.yml        bundles espeak-ng-data in the APK, builds artifacts, publishes the "latest" release
 ```
 
 ## Build
@@ -83,9 +83,10 @@ filesDir/
     ar/  *.onnx + tokens.txt
 ```
 
-`espeak-ng-data` can also be bundled in `app/src/main/assets/espeak-ng-data/`; it is copied once
-to `filesDir/espeak-ng-data` on first start. When it is missing, `espeak-ng-data` is shown as
-MISSING in the app and the models are not loaded.
+`espeak-ng-data` is bundled inside the APK at `app/src/main/assets/espeak-ng-data/`. On first
+start (and on service start) the app copies it to `filesDir/espeak-ng-data` automatically, so it is
+never MISSING. The GitHub Actions workflow downloads `espeak-ng-data.tar.bz2` into that assets
+folder before `./gradlew assembleDebug`; the folder is git-ignored and not committed.
 
 ### Starter models
 
@@ -103,10 +104,14 @@ MISSING in the app and the models are not loaded.
   Note: Sherpa-ONNX reads one Unicode code point per token, so multi-codepoint Piper symbols
   (`aɪ`, `aʊ`, `ɔɪ`, `eɪ`, `oʊ` in the Bengali voice) are left out of `tokens.txt`.
 
-The GitHub Actions workflow uploads `starter-models.zip` as an artifact. To use the in-app
-**Download Starter Models** button, attach that zip to a GitHub Release named `starter-models.zip`
-(the default URL is `https://github.com/mdnahimahmad9-apps/SmartTrilingualTTS/releases/latest/download/starter-models.zip`),
-or build with your own URL:
+The GitHub Actions workflow uploads `starter-models.zip` as an artifact **and** publishes
+`app-debug.apk` and `starter-models.zip` to a GitHub Release tagged `latest`
+(`softprops/action-gh-release@v2`, `permissions: contents: write`). The in-app
+**Download Starter Models** button downloads
+`https://github.com/mdnahimahmad9-apps/SmartTrilingualTTS/releases/latest/download/starter-models.zip`.
+You can also pick `starter-models.zip` in the app with **Import Custom Models → Import
+starter-models.zip (All-in-One)**, which unpacks `espeak-ng-data/`, `en/`, `bn/`, `ar/` and `catt/`
+in one step. For a custom URL:
 
 ```bash
 ./gradlew assembleDebug -PstarterModelsUrl="https://example.com/starter-models.zip"
@@ -118,7 +123,8 @@ or build with your own URL:
 picker, and copies the selected `.onnx`, `tokens.txt` (and optional `.json` / `lexicon.txt`) into
 `filesDir/models/<lang>/`. The old model for that language is replaced and all engines reload.
 The same dialog has an **Arabic Tashkeel (CATT)** entry that imports `encoder.onnx` and
-`decoder.onnx` into `filesDir/catt/`.
+`decoder.onnx` into `filesDir/catt/`, and a **starter-models.zip (All-in-One)** entry that unpacks
+all starter folders (`espeak-ng-data/`, `en/`, `bn/`, `ar/`, `catt/`) in one step.
 
 ## Using the engine
 
@@ -135,7 +141,7 @@ voice (`smart-trilingual-unified`).
 ## Notes
 
 - `minSdk 26`, `targetSdk 35`, `compileSdk 35`, `abiFilters = ["arm64-v8a"]`.
-- The APK is large (about 33 MB in debug) only because of the bundled ONNX Runtime and sherpa-onnx
-  native libraries for arm64.
+- The APK is large (about 41 MB in debug) only because of the bundled ONNX Runtime, sherpa-onnx
+  native libraries for arm64 and the bundled espeak-ng-data.
 - Model weights keep their own licenses (Piper voices: MIT / CC-BY as stated on
   `rhasspy/piper-voices`; espeak-ng data: GPLv3).
