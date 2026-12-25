@@ -5,6 +5,7 @@
 #   en/   (vits-piper-en_US-lessac-medium.onnx, tokens.txt, ...)
 #   bn/   (bn_BD-google-medium.onnx converted to Sherpa-ONNX, tokens.txt, ...)
 #   ar/   (vits-piper-ar_JO-kareem-medium.onnx, tokens.txt, ...)
+#   catt/ (encoder.onnx + decoder.onnx, CATT Arabic diacritization model)
 #
 # Requirements: bash, curl, tar (bzip2), zip, python3 with `onnx` installed.
 set -euo pipefail
@@ -14,6 +15,7 @@ WORK="${WORK_DIR:-$ROOT/build/starter-models}"
 OUT_ZIP="${OUT_ZIP:-$ROOT/starter-models.zip}"
 RELEASE_BASE="https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models"
 HF_BASE="https://huggingface.co/rhasspy/piper-voices/resolve/main/bn/bn_BD/google/medium"
+CATT_URL="${CATT_MODEL_URL:-https://github.com/abjadai/catt/releases/download/v2/eo_model_onnx.zip}"
 
 EN_ASSET="vits-piper-en_US-lessac-medium.tar.bz2"
 AR_ASSET="vits-piper-ar_JO-kareem-medium.tar.bz2"
@@ -39,6 +41,7 @@ fetch "$RELEASE_BASE/$EN_ASSET" "downloads/$EN_ASSET"
 fetch "$RELEASE_BASE/$AR_ASSET" "downloads/$AR_ASSET"
 fetch "$HF_BASE/$BN_ONNX" "downloads/$BN_ONNX"
 fetch "$HF_BASE/$BN_JSON" "downloads/$BN_JSON"
+fetch "$CATT_URL" "downloads/eo_model_onnx_zip.zip"
 
 rm -rf staging
 mkdir -p staging
@@ -76,8 +79,21 @@ python3 "$ROOT/scripts/piper_to_sherpa.py" \
 test -f "staging/bn/tokens.txt"
 ls -lh "staging/bn"
 
-# 4. Package
+# 4. CATT Arabic diacritization model (encoder-only, from abjadai/catt v2)
+#    eo_model_onnx.zip contains encoder.onnx and decoder.onnx at the top level.
+mkdir -p staging/catt
+rm -rf "$WORK/unpack-catt"
+mkdir -p "$WORK/unpack-catt"
+unzip -q -o downloads/eo_model_onnx_zip.zip -d "$WORK/unpack-catt"
+find "$WORK/unpack-catt" -name "encoder.onnx" -exec cp -f {} staging/catt/encoder.onnx \;
+find "$WORK/unpack-catt" -name "decoder.onnx" -exec cp -f {} staging/catt/decoder.onnx \;
+rm -rf "$WORK/unpack-catt"
+test -f staging/catt/encoder.onnx
+[ -f staging/catt/decoder.onnx ] || { echo "decoder.onnx missing from CATT zip" >&2; exit 1; }
+ls -lh staging/catt
+
+# 5. Package
 rm -f "$OUT_ZIP"
-(cd staging && zip -r -q "$OUT_ZIP" espeak-ng-data en bn ar)
+(cd staging && zip -r -q "$OUT_ZIP" espeak-ng-data en bn ar catt)
 echo "Created $OUT_ZIP"
 unzip -l "$OUT_ZIP" | tail -n 20

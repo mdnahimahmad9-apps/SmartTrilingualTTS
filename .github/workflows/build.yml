@@ -55,7 +55,16 @@ jobs:
       - name: Install Python dependencies
         run: pip install --quiet onnx
 
+      - name: Download CATT Arabic diacritization model
+        run: |
+          mkdir -p build/starter-models/downloads
+          curl -fL --retry 3 --retry-delay 2 \
+            -o build/starter-models/downloads/eo_model_onnx_zip.zip \
+            https://github.com/abjadai/catt/releases/download/v2/eo_model_onnx.zip
+
       - name: Download and package starter models
+        env:
+          CATT_MODEL_URL: https://github.com/abjadai/catt/releases/download/v2/eo_model_onnx.zip
         run: bash scripts/prepare_starter_models.sh
 
       - name: Upload starter-models.zip
