@@ -8,6 +8,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.ZipInputStream
@@ -261,10 +262,53 @@ object ModelRepository {
         }
 
         onProgress("Installing models…")
+        val count = extractStarterZip(context, FileInputStream(cacheZip), onProgress)
+        cacheZip.delete()
+        if (count == 0) throw IOException("The archive did not contain any model files.")
+        return "Installed $count files from starter models."
+    }
+
+    /**
+     * One-tap import of a starter-models.zip picked through the Storage Access
+     * Framework. It unpacks the same layout as [downloadStarterModels]:
+     * espeak-ng-data/, en/, bn/, ar/ and catt/.
+     */
+    fun importStarterZipFromUri(
+        context: Context,
+        uri: Uri,
+        onProgress: (String) -> Unit = {},
+    ): ImportResult {
+        return try {
+            onProgress("Reading starter-models.zip…")
+            var count = 0
+            context.contentResolver.openInputStream(uri).use { input ->
+                if (input == null) throw IOException("Cannot open the selected file.")
+                count = extractStarterZip(context, input, onProgress)
+            }
+            if (count == 0) {
+                ImportResult(
+                    false,
+                    "No starter models found in the selected file. Pick starter-models.zip (it must contain espeak-ng-data, en, bn, ar or catt)."
+                )
+            } else {
+                ImportResult(true, "Imported $count files from starter-models.zip. Engines reloaded.")
+            }
+        } catch (t: Throwable) {
+            ImportResult(false, "Starter zip import failed: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    /** Unpacks starter-models.zip from [input] into filesDir. Returns the file count. */
+    private fun extractStarterZip(
+        context: Context,
+        input: InputStream,
+        onProgress: (String) -> Unit,
+    ): Int {
         var count = 0
         val modelsRoot = TtsEngineManager.modelsDir(context).apply { mkdirs() }
         val espeakRoot = File(context.filesDir, ESPEAK_DIR_NAME)
-        ZipInputStream(BufferedInputStream(FileInputStream(cacheZip))).use { zip ->
+        val cattRoot = File(context.filesDir, TtsEngineManager.CATT_DIR_NAME)
+        ZipInputStream(BufferedInputStream(input)).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
                 if (entry.isDirectory) continue
@@ -277,7 +321,7 @@ object ModelRepository {
                 val root = when (top) {
                     ESPEAK_DIR_NAME -> espeakRoot
                     "en", "bn", "ar" -> File(modelsRoot, top)
-                    TtsEngineManager.CATT_DIR_NAME -> File(context.filesDir, TtsEngineManager.CATT_DIR_NAME)
+                    TtsEngineManager.CATT_DIR_NAME -> cattRoot
                     else -> null
                 } ?: continue
                 val target = File(root, relative)
@@ -289,9 +333,7 @@ object ModelRepository {
                 onProgress("Installing models… $count files")
             }
         }
-        cacheZip.delete()
-        if (count == 0) throw IOException("The archive did not contain any model files.")
-        return "Installed $count files from starter models."
+        return count
     }
 
     private fun displayName(context: Context, uri: Uri): String? {
