@@ -18,6 +18,7 @@ import java.util.concurrent.Executors
  * Launcher screen and TTS engine settings screen.
  * - Shows model / espeak-ng-data / CATT diacritization status
  * - Imports custom .onnx + tokens.txt through the Storage Access Framework
+ * - Imports starter-models.zip (all models + espeak-ng-data + CATT) in one step
  * - Downloads starter models from BuildConfig.STARTER_MODELS_URL
  * - Tests mixed-script speech through the Android TextToSpeech client
  * - Opens the system TTS settings
@@ -103,7 +104,7 @@ class MainActivity : Activity() {
                 statusEspeak.text = if (status.espeakPresent) {
                     "espeak-ng-data: INSTALLED\n  ${status.espeakPath}"
                 } else {
-                    "espeak-ng-data: MISSING\n  Install starter models or import custom models."
+                    "espeak-ng-data: MISSING\n  Import starter-models.zip (All-in-One) or install starter models."
                 }
                 statusCatt.text = if (status.cattPresent) {
                     val loadState = if (status.cattLoaded) "loaded in memory" else "not loaded yet"
@@ -130,9 +131,10 @@ class MainActivity : Activity() {
 
     private fun chooseImportLanguage() {
         val langs = TtsEngineManager.LANGUAGES
-        val targets = langs + TARGET_CATT
+        val targets = langs + TARGET_CATT + TARGET_STARTER
         val labels = langs.map { TtsEngineManager.displayName(it) } +
-            "Arabic Tashkeel (CATT: encoder.onnx + decoder.onnx)"
+            "Arabic Tashkeel (CATT: encoder.onnx + decoder.onnx)" +
+            "Import starter-models.zip (All-in-One)"
         AlertDialog.Builder(this)
             .setTitle("Import custom models for…")
             .setItems(labels.toTypedArray()) { _, which ->
@@ -172,15 +174,26 @@ class MainActivity : Activity() {
         }
         if (uris.isEmpty()) return
 
-        val targetLabel = if (lang == TARGET_CATT) "Arabic Tashkeel (CATT)" else TtsEngineManager.displayName(lang)
+        val targetLabel = when (lang) {
+            TARGET_CATT -> "Arabic Tashkeel (CATT)"
+            TARGET_STARTER -> "starter-models.zip"
+            else -> TtsEngineManager.displayName(lang)
+        }
         setImportBusy(true)
         messageView.text = "Importing $targetLabel files…"
         worker.execute {
             val result = try {
-                if (lang == TARGET_CATT) {
-                    ModelRepository.importCattFromUris(applicationContext, uris)
-                } else {
-                    ModelRepository.importFromUris(applicationContext, lang, uris)
+                when (lang) {
+                    TARGET_CATT -> ModelRepository.importCattFromUris(applicationContext, uris)
+                    TARGET_STARTER -> ModelRepository.importStarterZipFromUri(
+                        applicationContext,
+                        uris[0],
+                    ) { progress ->
+                        mainHandler.post {
+                            if (!isFinishing && !isDestroyed) messageView.text = progress
+                        }
+                    }
+                    else -> ModelRepository.importFromUris(applicationContext, lang, uris)
                 }
             } catch (t: Throwable) {
                 ModelRepository.ImportResult(false, "Import failed: ${t.message ?: t.javaClass.simpleName}")
@@ -304,5 +317,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_IMPORT = 1001
         private const val TARGET_CATT = "catt"
+        private const val TARGET_STARTER = "starter"
     }
 }
