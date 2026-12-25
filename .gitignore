@@ -13,3 +13,4 @@
 *.zip
 starter-models.zip
 /build/starter-models/
+/app/src/main/assets/espeak-ng-data/
