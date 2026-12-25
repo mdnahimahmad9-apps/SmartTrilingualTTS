@@ -108,8 +108,19 @@ class SmartTtsService : TextToSpeechService() {
                 continue
             }
 
+            // Arabic 2-mode Tashkeel: keep text that already has harakat as-is;
+            // add offline CATT harakat to plain Arabic before synthesis.
+            val textToSpeak = if (run.lang == TtsEngineManager.AR) {
+                TtsEngineManager.diacritizeArabic(applicationContext, run.text)
+            } else {
+                run.text
+            }
+            if (run.lang == TtsEngineManager.AR && textToSpeak != run.text) {
+                Log.d(TAG, "Arabic diacritized: $textToSpeak")
+            }
+
             val audio = try {
-                engine.generate(text = run.text, sid = 0, speed = speed)
+                engine.generate(text = textToSpeak, sid = 0, speed = speed)
             } catch (t: Throwable) {
                 Log.e(TAG, "Synthesis failed for ${run.lang}", t)
                 continue
