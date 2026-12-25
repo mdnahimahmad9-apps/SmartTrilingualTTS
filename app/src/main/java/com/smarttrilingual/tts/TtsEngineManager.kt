@@ -42,6 +42,7 @@ object TtsEngineManager {
     val LANGUAGES = listOf(EN, BN, AR)
 
     private const val ESPEAK_DIR_NAME = "espeak-ng-data"
+    private const val ESPEAK_MARKER_FILE = "phontab"
     private const val MODELS_DIR_NAME = "models"
     const val CATT_DIR_NAME = "catt"
 
@@ -358,11 +359,27 @@ object TtsEngineManager {
 
     private fun copyEspeakDataFromAssets(context: Context) {
         val target = File(context.filesDir, ESPEAK_DIR_NAME)
-        if (target.isDirectory && target.list()?.isNotEmpty() == true) return
+        // A complete copy always has phontab. Anything less is a partial copy.
+        if (File(target, ESPEAK_MARKER_FILE).isFile) return
         try {
             val children = context.assets.list(ESPEAK_DIR_NAME) ?: return
             if (children.isEmpty()) return
-            copyAssetDir(context, ESPEAK_DIR_NAME, target)
+            // Extract into a temporary folder first, then move it into place,
+            // so a stopped copy never looks like a complete folder.
+            val tmp = File(context.filesDir, "$ESPEAK_DIR_NAME.tmp")
+            if (tmp.exists()) tmp.deleteRecursively()
+            tmp.mkdirs()
+            copyAssetDir(context, ESPEAK_DIR_NAME, tmp)
+            if (!File(tmp, ESPEAK_MARKER_FILE).isFile) {
+                tmp.deleteRecursively()
+                Log.w(TAG, "Bundled espeak-ng-data in assets is incomplete")
+                return
+            }
+            if (target.exists()) target.deleteRecursively()
+            if (!tmp.renameTo(target)) {
+                tmp.copyRecursively(target, overwrite = true)
+                tmp.deleteRecursively()
+            }
             Log.i(TAG, "Copied espeak-ng-data from assets to ${target.absolutePath}")
         } catch (t: Throwable) {
             Log.w(TAG, "No bundled espeak-ng-data in assets", t)
